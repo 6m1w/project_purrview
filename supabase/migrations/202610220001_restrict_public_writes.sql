@@ -1,0 +1,10 @@
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+ALTER POLICY "Allow service insert on purrview_cats" ON public.purrview_cats TO service_role;
+ALTER POLICY "Allow service update on purrview_cats" ON public.purrview_cats TO service_role;
+ALTER POLICY "Allow service insert on purrview_food_bowls" ON public.purrview_food_bowls TO service_role;
+ALTER POLICY "Allow service update on purrview_food_bowls" ON public.purrview_food_bowls TO service_role;
+ALTER POLICY "Allow service insert on purrview_feeding_events" ON public.purrview_feeding_events TO service_role;
+ALTER POLICY "Allow service update on purrview_feeding_events" ON public.purrview_feeding_events TO service_role;
+ALTER POLICY "Allow service insert on purrview_frames" ON public.purrview_frames TO service_role;
+COMMIT;

@@ -14,6 +14,7 @@ from .capture import capture_frames
 from .collect import compute_motion_score
 from .config import get_settings
 from .notifier import LarkNotifier
+from .qvs import fetch_qvs_rtmp_url
 from .storage import PurrviewStorage
 from .tracker import FeedingSession, SessionTracker
 
@@ -92,10 +93,38 @@ def run() -> None:
         f"cooldown={cfg.motion_cooldown}s, idle_timeout={cfg.idle_timeout}s"
     )
 
+    url_resolver = None
+    if cfg.qvs_enabled:
+        def _resolve_qvs() -> str:
+            rtmp_url, online = fetch_qvs_rtmp_url(
+                access_key=cfg.qiniu_access_key,
+                secret_key=cfg.qiniu_secret_key,
+                namespace_id=cfg.qiniu_qvs_namespace,
+                stream_id=cfg.qiniu_qvs_stream,
+                play_ip=cfg.qiniu_qvs_play_ip,
+            )
+            if online is False:
+                print(
+                    f"[main] QVS stream {cfg.qiniu_qvs_namespace}/{cfg.qiniu_qvs_stream} "
+                    "currently offline"
+                )
+            return rtmp_url
+
+        url_resolver = _resolve_qvs
+        print(
+            f"[main] Qiniu QVS dynamic URL refresh enabled "
+            f"({cfg.qiniu_qvs_namespace}/{cfg.qiniu_qvs_stream}, "
+            f"cooldown={cfg.qiniu_qvs_refresh_cooldown}s)"
+        )
+
     prev_frame: np.ndarray | None = None
     last_gemini_call: float = 0
 
-    for frame in capture_frames(cfg.rtmp_url):
+    for frame in capture_frames(
+        cfg.rtmp_url,
+        url_resolver=url_resolver,
+        refresh_cooldown=cfg.qiniu_qvs_refresh_cooldown,
+    ):
         now = time.time()
 
         # 1. Simple frame-diff motion detection

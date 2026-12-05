@@ -5,11 +5,12 @@ from __future__ import annotations
 import select
 import subprocess
 import time
-from typing import Generator
+from typing import Callable, Generator
 
 import numpy as np
 
 from .config import get_settings
+from .qvs import redact_stream_url
 
 # Output resolution after ffmpeg scale (original is 2560x1440)
 CAPTURE_WIDTH = 1280
@@ -61,18 +62,39 @@ def _read_exact(pipe, size: int, timeout: float) -> bytes:
     return bytes(buf)
 
 
+def _last_stderr_line(process: subprocess.Popen) -> str:
+    """Return the last non-empty stderr line from an exited ffmpeg process."""
+    if process.stderr is None:
+        return ""
+    try:
+        raw = process.stderr.read()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
 def capture_frames(
     rtmp_url: str,
     fps_interval: int | None = None,
+    url_resolver: Callable[[], str] | None = None,
+    refresh_cooldown: float = 60.0,
 ) -> Generator[np.ndarray, None, None]:
     """Yield frames from an RTMP stream via ffmpeg.
 
     Each frame is scaled to CAPTURE_WIDTH x CAPTURE_HEIGHT.
-    Automatically reconnects on stream stalls or disconnects.
+    Automatically reconnects on stream stalls or disconnects. When `url_resolver`
+    is provided, refreshes the dynamic stream URL on startup and on disconnects
+    (rate-limited by `refresh_cooldown`).
 
     Args:
-        rtmp_url: RTMP stream URL
+        rtmp_url: Fallback RTMP stream URL
         fps_interval: Override frame interval (seconds)
+        url_resolver: Optional callable returning the latest stream URL
+        refresh_cooldown: Minimum seconds between `url_resolver` calls
 
     Yields:
         numpy array (BGR, 1280x720) for each captured frame
@@ -83,9 +105,34 @@ def capture_frames(
     interval = fps_interval or get_settings().frame_interval
     frame_timeout = max(READ_TIMEOUT, interval * 3)
 
+    current_url = rtmp_url
+    last_refresh = 0.0
+    reconnect_delay = 5
+
+    def _maybe_refresh(force: bool = False) -> None:
+        nonlocal current_url, last_refresh
+        if url_resolver is None:
+            return
+        now = time.monotonic()
+        if not force and (now - last_refresh) < refresh_cooldown:
+            return
+        last_refresh = now
+        try:
+            resolved = url_resolver()
+            if resolved and resolved != current_url:
+                print(
+                    f"[capture] Updated stream URL -> {redact_stream_url(resolved)}"
+                )
+                current_url = resolved
+        except Exception as e:
+            print(f"[capture] Dynamic URL refresh failed, keeping current URL: {e}")
+
+    _maybe_refresh(force=True)
+
     while True:
-        process = create_ffmpeg_process(rtmp_url, fps_interval)
+        process = create_ffmpeg_process(current_url, fps_interval)
         first = True
+        got_frame = False
         try:
             while True:
                 timeout = first_frame_timeout if first else frame_timeout
@@ -93,6 +140,8 @@ def capture_frames(
                 first = False
                 if len(raw) != frame_size:
                     break
+                got_frame = True
+                reconnect_delay = 5
                 frame = np.frombuffer(raw, dtype=np.uint8).reshape(
                     (CAPTURE_HEIGHT, CAPTURE_WIDTH, 3)
                 )
@@ -104,6 +153,12 @@ def capture_frames(
         finally:
             process.kill()
             process.wait()
+            err_line = _last_stderr_line(process)
+            if err_line:
+                print(f"[capture] ffmpeg stderr: {err_line}")
 
-        print("[capture] Stream disconnected, reconnecting in 5s...")
-        time.sleep(5)
+        _maybe_refresh(force=False)
+        print(f"[capture] Stream disconnected, reconnecting in {reconnect_delay}s...")
+        time.sleep(reconnect_delay)
+        if not got_frame:
+            reconnect_delay = min(reconnect_delay * 2, 30)

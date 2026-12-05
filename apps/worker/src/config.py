@@ -28,6 +28,14 @@ class Settings(BaseSettings):
     # RTMP Stream
     rtmp_url: str = Field(..., description="RTMP stream URL")
 
+    # Optional Qiniu QVS dynamic URL refresh (prevents breakages on edge IP rotation)
+    qiniu_access_key: str = Field("", description="Qiniu AccessKey for QVS API")
+    qiniu_secret_key: str = Field("", description="Qiniu SecretKey for QVS API")
+    qiniu_qvs_namespace: str = Field("", description="Qiniu QVS namespace ID")
+    qiniu_qvs_stream: str = Field("", description="Qiniu QVS stream ID")
+    qiniu_qvs_play_ip: str = Field("127.0.0.1", description="Client IP hint for QVS play URLs")
+    qiniu_qvs_refresh_cooldown: int = Field(60, description="Min seconds between QVS URL refreshes")
+
     # Worker tuning
     frame_interval: int = Field(2, description="Seconds between frame extraction")
     motion_threshold: int = Field(500, description="Min non-zero pixels to trigger detection")
@@ -37,6 +45,16 @@ class Settings(BaseSettings):
 
     # Lark (Feishu) notifications
     lark_webhook_url: str = Field("", description="Lark webhook URL (empty = disabled)")
+
+    @property
+    def qvs_enabled(self) -> bool:
+        """Whether Qiniu QVS dynamic URL refresh is configured."""
+        return bool(
+            self.qiniu_access_key
+            and self.qiniu_secret_key
+            and self.qiniu_qvs_namespace
+            and self.qiniu_qvs_stream
+        )
 
 
 class ROI:
